@@ -67,3 +67,32 @@ Feature: Logging in under load and when things go wrong
     When I send a GET request to "/protected/basic"
     Then the response status is 401
     And the test service has seen 2 calls to "login:{{tenant}}"
+
+  Scenario: The identity-provider call uses the client connection: the proxy of the context sees the token call
+    When I send a GET request to "/protected/oauth" through a recording proxy with OAuth2 credentials from a proxied identity provider
+    Then the response status is 200
+    And the proxy saw tunnels to "idp.proxied.invalid:80" and "api.proxied.invalid:80"
+
+  Scenario: A token request has a timeout inside a client
+    Given I am authenticated with OAuth2 client credentials "client" and "secret" at the token path "/oauth/hang" with a 300 ms timeout
+    When I try to send a GET request to "/protected/oauth" and time it
+    Then the request fails with a message matching "imeout|timed out"
+    And the timed request took less than 5000 ms
+    And the last exchange carries an error
+
+  Scenario: A token request has a timeout outside a client too
+    When I try to apply an OAuth2 client credentials provider for the token path "/oauth/hang" with a 300 ms timeout on its own
+    Then the request fails with a message matching "timed out after 300ms"
+
+  Scenario: Without a client the provider still works (fetch fallback)
+    Given I generate a random uuid called "tenant"
+    When I apply an OAuth2 client credentials provider for the token path "/oauth/token-counted?tenant={{tenant}}" on its own
+    Then the provider set the Authorization header to "Bearer issued-token"
+
+  Scenario: A non-JSON error body from the identity provider is not repeated at all
+    When I try to apply an OAuth2 password provider for the token path "/oauth/token-html" as "ada" with the password "lovelace-pw-1" on its own
+    Then the request fails with the message "OAuth2 password grant failed: 502"
+
+  Scenario: A token response with no access_token is an error, not a cached "undefined"
+    When I try to apply an OAuth2 client credentials provider for the token path "/graphql-no-shape" on its own
+    Then the request fails with a message matching "without an access_token"

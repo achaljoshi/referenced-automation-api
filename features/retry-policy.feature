@@ -41,3 +41,8 @@ Feature: Retry policy
     When I try to send a GET request to "/x"
     Then the request fails
     And the call was attempted 2 times, every one ending in a network error
+
+  Scenario: A custom onStatus decision decides what is worth another try
+    Given I generate a random uuid called "key"
+    When I send a GET request to "/flaky/{{key}}?fail=1" retrying only the status 503 up to 3 attempts with 1 ms backoff
+    Then the response status is 200

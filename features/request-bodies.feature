@@ -60,3 +60,42 @@ Feature: Request bodies and parameters
     And the response field "order.phone" equals "+4412"
     And the response field "order.qty" equals "7"
     And the response field "order.@_id" equals "007"
+
+  Scenario: Query parameters are sent, including repeated array values
+    When I send a GET request to "/search" with query parameters from JSON:
+      """
+      { "q": "ada", "tags": ["admin", "user"] }
+      """
+    Then the response field "query.q" equals "ada"
+    And the response body matches JSON:
+      """
+      { "query": { "tags": ["admin", "user"] } }
+      """
+
+  Scenario: Path parameters are substituted into placeholders
+    When I send a GET request to "/users/{id}" with path parameters from JSON:
+      """
+      { "id": 2 }
+      """
+    Then the response field "name" equals "Grace Hopper"
+
+  Scenario: A missing path parameter is a clear error
+    When I try to send a GET request to "/users/{id}" with path parameters from JSON:
+      """
+      {}
+      """
+    Then the request fails with a message matching "Missing path param"
+
+  Scenario: An XML body built from an object is sent and the XML response is traversable
+    When I send a POST request to "/xml-echo" with an XML object from JSON:
+      """
+      { "user": { "id": 1, "name": "Ada" } }
+      """
+    Then the response header "content-type" contains "xml"
+    And the response field "echo.received" contains "Ada"
+
+  Scenario: A multipart body sends fields and an in-memory file together
+    When I send a POST request to "/upload" with the multipart field "description" set to "a test file" and the in-memory file field "file" named "hello.txt" containing "hello world"
+    Then the response field "fields.description" equals "a test file"
+    And the response field "file.originalname" equals "hello.txt"
+    And the response field "file.size" equals 11
