@@ -13,11 +13,11 @@ export interface ParamRule {
 export interface GenerateOptions {
   /** Shown in the header comment: where the commands came from. */
   source: string;
-  /** Module `test` and `expect` are imported from. Default `@automation/referenced-automation-api`; point it at your own base test to add fixtures. */
+  /** Accepted for compatibility with the old spec output; generated features use the project's existing BDD steps, so this no longer changes the output. */
   testImport?: string;
-  /** Module the auth classes (BearerAuth, ...) are imported from. Default `@automation/referenced-automation-api`. */
+  /** Accepted for compatibility with the old spec output; generated features use the project's existing BDD steps, so this no longer changes the output. */
   apiImport?: string;
-  /** Tag added to every test title. Default `@api`. */
+  /** Tag added to every scenario. Default `@api`. */
   tag?: string;
   /** Keep the scheme and host in every URL instead of relying on API_BASE_URL. Automatic when the commands target more than one host. */
   keepHost?: boolean;
@@ -27,30 +27,24 @@ export interface GenerateOptions {
   keepAllHeaders?: boolean;
   /** Extra "this name holds a secret" rules. */
   params?: ParamRule[];
-  /**
-   * Where the Playwright project (the folder with playwright.config and the .env.<ENV> files) is, relative to the folder
-   * the spec is written to - e.g. `../..` for tests/generated. The test then reads the .env files from there, not from
-   * whatever directory the run started in. The CLI works it out; omit it to use the working directory.
-   */
+  /** Accepted for compatibility; generated features are not tied to a spec folder, so this no longer changes the output. */
   projectDir?: string;
-  /** One test with every command as a step, instead of one test per command. */
+  /** One scenario with every command as a step, instead of one scenario per command. */
   singleFlow?: boolean;
-  /** Title of the wrapping `test.describe`. Default: the source file name. */
+  /** Title of the generated `Feature:`. Default: the source file name. */
   title?: string;
-  /**
-   * By default the test starts with two objects the steps refer to: CONSTANTS (every query, header and body sent, every
-   * expected status / field / header / timing - secrets as getters that read the environment) and ENDPOINTS (the path of
-   * every call), so a changed input or URL is one edit at the top. `inline` writes them in the steps instead.
-   */
+  /** Accepted for compatibility; feature output always writes values in the scenarios (there is no CONSTANTS block in Gherkin). */
   inline?: boolean;
 }
 
 export interface GeneratedTests {
+  /** The generated Gherkin feature source. */
   code: string;
+  /** How many scenarios were generated. */
   tests: number;
-  /** Environment variables the generated tests read - secrets and `$VAR`s from the commands. */
+  /** Environment variables the generated scenarios read - secrets and `$VAR`s from the commands. */
   envVars: string[];
-  /** The host(s) the commands called; the tests use API_BASE_URL unless keepHost applies. */
+  /** The host(s) the commands called; the scenarios use API_BASE_URL unless keepHost applies. */
   origins: string[];
   warnings: string[];
 }
@@ -68,13 +62,6 @@ function isSecretName(name: string): boolean {
 const NOISE_HEADER =
   /^(host|content-length|connection|accept-encoding|accept-language|cache-control|pragma|priority|upgrade-insecure-requests|dnt|te|sec-.*|user-agent|origin|referer)$/i;
 
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-
-/** A TypeScript string literal in the single-quote style this repo uses. */
-function quote(value: string): string {
-  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}'`;
-}
-
 function envNameFor(name: string): string {
   const snake = name
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
@@ -88,117 +75,26 @@ class Context {
   readonly envVars = new Set<string>();
   readonly warnings: string[] = [];
   readonly origins = new Set<string>();
-  usesEnv = false;
-  usesFs = false;
   readonly authClasses = new Set<string>();
   /** Variables saved by `# save:` so far in the flow being generated. */
   saved = new Set<string>();
   /** `# secret: inline` on the command being generated. */
   inlineSecrets = false;
-  /** Values that read the environment are written as getters (they live in CONSTANTS). */
-  get lazy(): boolean {
-    return this.objects;
-  }
-
-  // CONSTANTS and ENDPOINTS
-  readonly constants = new Map<string, Array<{ name: string; code: string }>>();
-  readonly endpoints = new Map<string, string>();
-  readonly expected = new Map<string, ExpectedEntry>();
-  private readonly keys = new Set<string>();
-  readonly commandKeys = new Map<CurlEntry, string>();
 
   constructor(
     readonly options: GenerateOptions,
     readonly rules: ParamRule[],
   ) {}
 
+  /** Registers an environment variable the generated feature reads and returns its `{{env:...}}` placeholder. */
   env(name: string): string {
-    this.usesEnv = true;
     this.envVars.add(name);
-    return `env.get(${quote(name)})`;
+    return `{{env:${name}}}`;
   }
 
   warn(message: string): void {
     this.warnings.push(message);
   }
-
-  /** CONSTANTS and ENDPOINTS are written (unless `inline`). */
-  get objects(): boolean {
-    return !this.options.inline;
-  }
-
-  /** The name of a command in CONSTANTS: its title in camel case, numbered when two commands share one. */
-  keyFor(entry: CurlEntry): string {
-    const existing = this.commandKeys.get(entry);
-    if (existing) return existing;
-    // `Basic auth (credentials come from ...)` -> `basicAuth`: the key names the command, not its explanation
-    const base = camelName(titleOf(entry).split(/\s+\(|\s+-\s+/)[0] ?? '') || 'request';
-    let key = base;
-    for (let n = 2; this.keys.has(key); n++) key = `${base}${n}`;
-    this.keys.add(key);
-    this.commandKeys.set(entry, key);
-    return key;
-  }
-
-  /** True when `code` reads something that only exists while a flow runs (a value saved by an earlier step) or a file: it cannot live in a constant. */
-  private dynamic(code: string): boolean {
-    return [...this.saved].some((name) => code.includes('${' + name + '}')) || /\bfs\./.test(code);
-  }
-
-  /** A value of a command as CONSTANTS.<section>.<key> - or the code itself when it cannot (or must not) be a constant. */
-  register(section: 'queries' | 'headers' | 'bodies', key: string, code: string): string {
-    if (!this.objects || this.dynamic(code)) return code;
-    const entries = this.constants.get(section) ?? [];
-    this.constants.set(section, entries);
-    // the code was laid out for the step it came from; in CONSTANTS it sits one level shallower
-    entries.push({
-      name: key,
-      code: code
-        .split('\n')
-        .map((line, i) => (i === 0 ? line : line.replace(/^ {2}/, '')))
-        .join('\n'),
-    });
-    return `CONSTANTS.${section}.${key}`;
-  }
-
-  /** The path of a call as ENDPOINTS.<name> - or the code itself when it is built at run time. */
-  endpoint(code: string, path: string): string {
-    if (!this.objects || code.startsWith('`') || this.dynamic(code)) return code;
-    const existing = [...this.endpoints.entries()].find(([, value]) => value === code);
-    if (existing) return `ENDPOINTS.${existing[0]}`;
-    const base = camelName(path.split('?')[0]?.replace(/^https?:\/\/[^/]+/i, '') ?? '') || 'root';
-    let name = IDENTIFIER.test(base) ? base : `path${base}`;
-    for (let n = 2; this.endpoints.has(name); n++) name = `${base}${n}`;
-    this.endpoints.set(name, code);
-    return `ENDPOINTS.${name}`;
-  }
-}
-
-interface ExpectedEntry {
-  status?: string;
-  statusClass?: string;
-  json: Array<[string, string]>;
-  headers: Array<[string, string]>;
-  headersContain: Array<[string, string]>;
-  bodyContains: string[];
-  maxMs?: number;
-}
-
-const WORD_LIMIT = 6;
-/** `Create a user` -> `createAUser`; `GET /users/5` -> `getUsers5`. */
-function camelName(text: string): string {
-  const words = text
-    .replace(/[^A-Za-z0-9]+/g, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, WORD_LIMIT);
-  const name = words
-    .map((w, i) =>
-      i === 0 ? w.charAt(0).toLowerCase() + w.slice(1) : w.charAt(0).toUpperCase() + w.slice(1),
-    )
-    .join('');
-  return /^[0-9]/.test(name) ? `n${name}` : name;
 }
 
 /** The environment variable a named value must come from, when its NAME marks it as secret (or a --param rule says so). */
@@ -211,8 +107,7 @@ function secretVar(ctx: Context, name: string): string | undefined {
 
 /**
  * An XML body with the text of every credential-named element (`<Password>`, `<soap:Token>`, `<ClientSecret>`) and
- * attribute (`pin="1234"`) replaced by an `{{env:...}}` placeholder, which the text expression then turns into an
- * environment read. A value that is already a placeholder is left alone.
+ * attribute (`pin="1234"`) replaced by an `{{env:...}}` placeholder. A value that is already a placeholder is left alone.
  */
 function envifyXml(ctx: Context, xml: string): string {
   if (ctx.inlineSecrets) return xml;
@@ -246,9 +141,10 @@ function envifyPath(ctx: Context, path: string): string {
     if (segment === '' || /\$\{[A-Za-z_]|\{\{|\{\w+\}/.test(segment)) return segment;
     if (!isTokenLikeSegment(segment, segments[index - 1])) return segment;
     counter++;
-    const base = segments[index - 1] && /^[A-Za-z][\w-]*$/.test(segments[index - 1] as string)
-      ? `${segments[index - 1]}_token`
-      : 'path_token';
+    const base =
+      segments[index - 1] && /^[A-Za-z][\w-]*$/.test(segments[index - 1] as string)
+        ? `${segments[index - 1]}_token`
+        : 'path_token';
     const name = secretVar(ctx, base) ?? envNameFor(base);
     ctx.warn(
       `A URL path segment looks like a token and was not written into the test - set ${name}${counter > 1 ? ` (and the other path tokens)` : ''}`,
@@ -259,103 +155,53 @@ function envifyPath(ctx: Context, path: string): string {
 }
 
 /**
- * A TS expression for a text value: a plain literal, or a template literal when it holds placeholders -
- * `${NAME}` from the shell (read from the environment), `{{env:NAME}}`, or `{{variable}}` saved by an earlier step.
+ * A text value the way a feature file carries it: `${VAR}` shell references become `{{env:VAR}}` (the steps resolve
+ * them from the environment), `{{env:...}}` and `{{saved}}` placeholders stay, anything else stays as written.
  */
-function textExpr(ctx: Context, value: string, shellVars: string[]): string {
-  const parts: Array<{ literal: string } | { expr: string }> = [];
-  const pattern = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{\{\s*([^{}]+?)\s*\}\}/g;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(value)) !== null) {
-    let expr: string | undefined;
-    if (match[1] !== undefined) {
-      if (shellVars.includes(match[1])) expr = ctx.env(match[1]);
-    } else {
-      const inner = match[2] as string;
-      if (inner.startsWith('env:')) expr = ctx.env(inner.slice(4).split('|')[0] as string);
-      else if (ctx.saved.has(inner)) expr = inner;
-      else
-        ctx.warn(
-          `{{${inner}}} is not a variable saved by an earlier "# save:" in this flow; it was left as text`,
-        );
+function bddText(ctx: Context, value: string, shellVars: string[]): string {
+  let out = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, name: string) =>
+    shellVars.includes(name) ? ctx.env(name) : match,
+  );
+  out = out.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, inner: string) => {
+    if (inner.startsWith('env:')) {
+      ctx.envVars.add(inner.slice(4).split('|')[0] as string);
+      return match;
     }
-    if (expr === undefined) continue;
-    if (match.index > last) parts.push({ literal: value.slice(last, match.index) });
-    parts.push({ expr });
-    last = match.index + match[0].length;
-  }
-  if (parts.length === 0) return quote(value);
-  if (last < value.length) parts.push({ literal: value.slice(last) });
-  if (parts.length === 1 && 'expr' in parts[0]!) return (parts[0] as { expr: string }).expr;
-  const body = parts
-    .map((part) =>
-      'literal' in part
-        ? part.literal.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')
-        : `\${${part.expr}}`,
-    )
-    .join('');
-  return `\`${body}\``;
+    if (ctx.saved.has(inner)) return match;
+    ctx.warn(
+      `{{${inner}}} is not a variable saved by an earlier "# save:" in this flow; it was left as text`,
+    );
+    return match;
+  });
+  return out;
 }
 
-/** A named value: from the environment when its name marks it secret, else a literal/template. */
-function namedValueExpr(ctx: Context, name: string, value: string, shellVars: string[]): string {
+/** A named value: an `{{env:...}}` placeholder when its name marks it secret, else the text as written. */
+function namedValue(ctx: Context, name: string, value: string, shellVars: string[]): string {
   const alreadyIndirect = /\$\{[A-Za-z_]|\{\{/.test(value);
   const secret = alreadyIndirect ? undefined : secretVar(ctx, name);
-  return secret ? ctx.env(secret) : textExpr(ctx, value, shellVars);
+  return secret ? ctx.env(secret) : bddText(ctx, value, shellVars);
 }
 
-function jsonLiteral(
-  ctx: Context,
-  value: unknown,
-  shellVars: string[],
-  indent: number,
-  keyName?: string,
-): string {
-  const pad = '  '.repeat(indent + 1);
-  const closePad = '  '.repeat(indent);
-  if (value === null) return 'null';
-  if (typeof value === 'string')
-    return keyName !== undefined
-      ? namedValueExpr(ctx, keyName, value, shellVars)
-      : textExpr(ctx, value, shellVars);
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '[]';
-    return `[\n${value.map((item) => `${pad}${jsonLiteral(ctx, item, shellVars, indent + 1, keyName)}`).join(',\n')},\n${closePad}]`;
-  }
-  const entries = Object.entries(value as Record<string, unknown>);
-  if (entries.length === 0) return '{}';
-  return `{\n${entries
-    .map(([key, item]) => {
-      const code = jsonLiteral(ctx, item, shellVars, indent + 1, key);
-      const name = IDENTIFIER.test(key) ? key : quote(key);
-      const isObject = item !== null && typeof item === 'object' && !Array.isArray(item);
-      // A value that reads the environment is a getter, so a missing variable names itself when used, not when the file loads.
-      return ctx.lazy && !isObject && code.includes('env.get(')
-        ? `${pad}get ${name}() {\n${pad}  return ${code};\n${pad}}`
-        : `${pad}${name}: ${code}`;
-    })
-    .join(',\n')},\n${closePad}}`;
+/** A credential value: from the environment unless it is deliberately inline (`# secret: inline`) or already indirect. */
+function valueOrEnv(ctx: Context, value: string, fallbackEnv: string, shellVars: string[]): string {
+  return ctx.inlineSecrets || /\$\{[A-Za-z_]|\{\{/.test(value)
+    ? bddText(ctx, value, shellVars)
+    : ctx.env(fallbackEnv);
 }
 
-function objectLiteral(entries: Array<[string, string]>, indent: number, lazy = false): string {
-  if (entries.length === 0) return '{}';
-  const pad = '  '.repeat(indent + 1);
-  const lines = entries.map(([key, expr]) => {
-    const name = IDENTIFIER.test(key) ? key : quote(key);
-    return lazy && expr.includes('env.get(')
-      ? `${pad}get ${name}() {\n${pad}  return ${expr};\n${pad}}`
-      : `${pad}${name}: ${expr}`;
-  });
-  return `{\n${lines.join(',\n')},\n${'  '.repeat(indent)}}`;
+/** Escapes a value for a quoted Gherkin string. */
+function gherkinString(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r');
 }
 
-interface RequestCode {
-  /** Statements that set auth, in order, before the request. */
-  authLines: string[];
-  /** The call: `apiClient.post('/x', { ... })`. */
-  call: string;
+function quoted(value: string): string {
+  return `"${gherkinString(value)}"`;
+}
+
+/** Escapes a cell of a Gherkin data table. */
+function tableCell(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, '\\n');
 }
 
 function splitUrl(
@@ -380,13 +226,13 @@ function splitUrl(
     const origin = /^(https?:\/\/[^/]+)(\/.*)?$/i.exec(urlText);
     if (origin) {
       ctx.origins.add((origin[1] as string).toLowerCase());
-      target = keepHost ? urlText : (origin[2] as string | undefined) ?? '/';
+      target = keepHost ? urlText : ((origin[2] as string | undefined) ?? '/');
     } else if (!urlText.startsWith('/')) {
       // "localhost:3000/x" or "api.example.com/x" - curl assumes http://
       const bare = /^([^/]+)(\/.*)?$/.exec(urlText);
       if (bare) {
         ctx.origins.add(`http://${(bare[1] as string).toLowerCase()}`);
-        target = keepHost ? `http://${urlText}` : (bare[2] as string | undefined) ?? '/';
+        target = keepHost ? `http://${urlText}` : ((bare[2] as string | undefined) ?? '/');
       }
     }
   }
@@ -432,51 +278,74 @@ function contentTypeOf(parsed: ParsedCurl): string | undefined {
   return parsed.headers.find((h) => h.name.toLowerCase() === 'content-type')?.value;
 }
 
-function buildRequest(
-  ctx: Context,
-  parsed: ParsedCurl,
-  keepHost: boolean,
-  indent: number,
-  key: string,
-): RequestCode {
+/** A JSON value with secrets and placeholders converted the way the steps resolve them, for a `with JSON:` docstring. */
+function jsonForDocstring(ctx: Context, value: unknown, shellVars: string[], keyName?: string): unknown {
+  if (typeof value === 'string')
+    return keyName !== undefined ? namedValue(ctx, keyName, value, shellVars) : bddText(ctx, value, shellVars);
+  if (Array.isArray(value)) return value.map((item) => jsonForDocstring(ctx, item, shellVars, keyName));
+  if (value !== null && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+        key,
+        jsonForDocstring(ctx, item, shellVars, key),
+      ]),
+    );
+  return value;
+}
+
+interface BuiltRequest {
+  /** `Given`/`And` lines before the send: auth and headers. */
+  givens: string[];
+  /** The `When` send step, with any docstring / table lines. */
+  send: string[];
+}
+
+/**
+ * One curl command as BDD steps, using only the step vocabulary of src/bdd/steps.ts (plus, for a GET that must not
+ * follow redirects, the repo's own "without following redirects" step). Anything that vocabulary cannot express
+ * (a body read from a file, a per-request timeout, a multipart text field next to a file, an expected JSON null)
+ * is reported in the warnings instead of being silently dropped.
+ */
+function buildRequest(ctx: Context, parsed: ParsedCurl, keepHost: boolean): BuiltRequest {
   const options = ctx.options;
   const shellVars = parsed.variables;
-  const authLines: string[] = [];
-  const optionEntries: Array<[string, string]> = [];
-  const { target, absolute, queryEntries } = splitUrl(ctx, parsed, keepHost);
+  const givens: string[] = [];
+  let keyword = 'Given';
+  const given = (text: string) => {
+    givens.push(`${keyword} ${text}`);
+    keyword = 'And';
+  };
 
-  // ---- auth: turned into the framework's own providers, with the secret read from the environment ----
+  const { target, queryEntries } = splitUrl(ctx, parsed, keepHost);
+
+  // ---- auth: turned into the framework's own auth steps, with the secret read from the environment ----
   const headers = [...parsed.headers];
   const takeHeader = (predicate: (name: string, value: string) => boolean) => {
     const index = headers.findIndex((h) => predicate(h.name.toLowerCase(), h.value));
     return index === -1 ? undefined : headers.splice(index, 1)[0];
   };
   const authHeader = takeHeader((name) => name === 'authorization');
-  const fromValueOrEnv = (value: string, fallbackEnv: string) =>
-    ctx.inlineSecrets || /\$\{[A-Za-z_]|\{\{/.test(value)
-      ? textExpr(ctx, value, shellVars)
-      : ctx.env(fallbackEnv);
   if (parsed.basicAuth) {
     ctx.authClasses.add('BasicAuth');
-    const user = fromValueOrEnv(parsed.basicAuth.user, 'API_USER');
+    const user = valueOrEnv(ctx, parsed.basicAuth.user, 'API_USER', shellVars);
     const password =
       parsed.basicAuth.password === undefined
         ? ctx.env('API_PASSWORD')
-        : fromValueOrEnv(parsed.basicAuth.password, 'API_PASSWORD');
-    authLines.push(`apiClient.setAuth(new BasicAuth(${user}, ${password}));`);
+        : valueOrEnv(ctx, parsed.basicAuth.password, 'API_PASSWORD', shellVars);
+    given(`I am authenticated as ${quoted(user)} with the password ${quoted(password)}`);
   }
   if (authHeader) {
     const bearer = /^bearer\s+(.+)$/i.exec(authHeader.value);
     const basic = /^basic\s+(.+)$/i.exec(authHeader.value);
     if (bearer) {
       ctx.authClasses.add('BearerAuth');
-      authLines.push(
-        `apiClient.setAuth(new BearerAuth(${fromValueOrEnv(bearer[1] as string, 'API_TOKEN')}));`,
+      given(
+        `I am authenticated with the bearer token ${quoted(valueOrEnv(ctx, bearer[1] as string, 'API_TOKEN', shellVars))}`,
       );
     } else if (basic && !ctx.inlineSecrets && !/\$\{[A-Za-z_]|\{\{/.test(basic[1] as string)) {
       ctx.authClasses.add('BasicAuth');
-      authLines.push(
-        `apiClient.setAuth(new BasicAuth(${ctx.env('API_USER')}, ${ctx.env('API_PASSWORD')}));`,
+      given(
+        `I am authenticated as ${quoted(ctx.env('API_USER'))} with the password ${quoted(ctx.env('API_PASSWORD'))}`,
       );
       ctx.warn(
         'The Basic credentials in the Authorization header were not written into the test - set API_USER and API_PASSWORD',
@@ -490,13 +359,13 @@ function buildRequest(
   );
   if (apiKeyHeader) {
     ctx.authClasses.add('ApiKeyAuth');
-    authLines.push(
-      `apiClient.setAuth(new ApiKeyAuth(${quote(apiKeyHeader.name)}, ${fromValueOrEnv(apiKeyHeader.value, 'API_KEY')}));`,
+    given(
+      `I use the API key ${quoted(valueOrEnv(ctx, apiKeyHeader.value, 'API_KEY', shellVars))} in the header ${quoted(apiKeyHeader.name)}`,
     );
   }
   if (parsed.cookie !== undefined) headers.push({ name: 'Cookie', value: parsed.cookie });
 
-  // ---- body ----
+  // ---- body: decide the send step ----
   const type = contentTypeOf(parsed);
   const typeLower = (type ?? '').toLowerCase();
   const dropContentType = () => {
@@ -504,33 +373,55 @@ function buildRequest(
     if (index !== -1) headers.splice(index, 1);
   };
 
+  type Body =
+    | { kind: 'json'; doc: string }
+    | { kind: 'xml'; doc: string }
+    | { kind: 'form'; entries: Array<[string, string]> }
+    | { kind: 'raw'; text: string }
+    | { kind: 'upload'; field: string; file: string }
+    | { kind: 'none' };
+  let body: Body = { kind: 'none' };
+
   if (parsed.form.length > 0) {
-    const entries: Array<[string, string]> = parsed.form.map((field): [string, string] => {
-      if (field.file) {
-        const parts = [`filePath: ${quote(field.value)}`];
-        if (field.fileName) parts.push(`fileName: ${quote(field.fileName)}`);
-        if (field.mimeType) parts.push(`mimeType: ${quote(field.mimeType)}`);
-        return [field.name, `{ ${parts.join(', ')} }`];
-      }
-      return [field.name, namedValueExpr(ctx, field.name, field.value, shellVars)];
-    });
-    optionEntries.push(['multipart', objectLiteral(entries, indent + 1, ctx.lazy)]);
     dropContentType();
-  } else if (parsed.bodyFile !== undefined) {
-    ctx.usesFs = true;
-    const file = quote(parsed.bodyFile);
-    if (parsed.json || typeLower.includes('json')) {
-      optionEntries.push(['json', `JSON.parse(fs.readFileSync(${file}, 'utf8'))`]);
-      dropContentType();
+    const fileField = parsed.form.find((f) => f.file);
+    const textFields = parsed.form.filter((f) => !f.file);
+    if (fileField) {
+      body = { kind: 'upload', field: fileField.name, file: fileField.value };
+      for (const extra of parsed.form.filter((f) => f.file && f !== fileField))
+        ctx.warn(
+          `The multipart field "${extra.name}" holds another file: the BDD upload step sends one file, so it was left out`,
+        );
+      for (const field of textFields)
+        ctx.warn(
+          `The multipart field "${field.name}" is sent next to a file upload: the BDD upload step cannot add it, so it was left out`,
+        );
+      if (parsed.method.toUpperCase() !== 'POST')
+        ctx.warn('The BDD upload step always sends a POST; the multipart command used another method');
+      if (fileField.mimeType || fileField.fileName)
+        ctx.warn(
+          'The uploaded file type/name from curl -F cannot be expressed by the BDD upload step; it was left out',
+        );
     } else {
-      optionEntries.push(['rawBody', `fs.readFileSync(${file})`]);
+      body = {
+        kind: 'form',
+        entries: parsed.form.map((f) => [f.name, namedValue(ctx, f.name, f.value, shellVars)]),
+      };
+      ctx.warn(
+        'The command sends multipart form fields without a file: they are sent as form data, the closest step the BDD vocabulary has',
+      );
     }
+  } else if (parsed.bodyFile !== undefined) {
+    ctx.warn(
+      `The body is read from the file ${parsed.bodyFile}: no BDD step sends a body from a file, so the request is sent without a body`,
+    );
+    if (parsed.json || typeLower.includes('json')) dropContentType();
   } else if (parsed.body !== undefined) {
-    const body = parsed.body;
+    const text = parsed.body;
     let parsedJson: { ok: boolean; value?: unknown } = { ok: false };
-    if (parsed.json || typeLower.includes('json') || /^\s*[[{]/.test(body)) {
+    if (parsed.json || typeLower.includes('json') || /^\s*[[{]/.test(text)) {
       try {
-        parsedJson = { ok: true, value: JSON.parse(body) };
+        parsedJson = { ok: true, value: JSON.parse(text) };
       } catch {
         parsedJson = { ok: false };
       }
@@ -541,47 +432,40 @@ function buildRequest(
           'The body looks like JSON but the command has no JSON Content-Type: curl would have sent it as form-urlencoded. It is sent as JSON here.',
         );
       }
-      optionEntries.push(['json', jsonLiteral(ctx, parsedJson.value, shellVars, indent + 1)]);
+      body = {
+        kind: 'json',
+        doc: JSON.stringify(jsonForDocstring(ctx, parsedJson.value, shellVars), null, 2),
+      };
       if (/^application\/json\s*(;.*)?$/i.test(type ?? '') || !type) dropContentType();
     } else if (typeLower.includes('xml')) {
-      optionEntries.push(['xml', textExpr(ctx, envifyXml(ctx, body), shellVars)]);
+      body = { kind: 'xml', doc: bddText(ctx, envifyXml(ctx, text), shellVars) };
       if (/^application\/xml\s*(;.*)?$/i.test(type ?? '')) dropContentType();
     } else if (
       typeLower.includes('x-www-form-urlencoded') ||
-      (!type && /^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(body))
+      (!type && /^[^=&\s]+=[^&]*(&[^=&\s]+=[^&]*)*$/.test(text))
     ) {
-      const params = new URLSearchParams(body);
+      const params = new URLSearchParams(text);
       const keys = [...params.keys()];
       if (new Set(keys).size !== keys.length) {
-        optionEntries.push(['rawBody', textExpr(ctx, body, shellVars)]);
+        body = { kind: 'raw', text: bddText(ctx, text, shellVars) };
         ctx.warn(
           'The form body repeats a field name, which a form object cannot hold; it is sent as a raw body',
         );
       } else {
-        optionEntries.push([
-          'form',
-          objectLiteral(
-            [...params.entries()].map(([k, v]): [string, string] => [
-              k,
-              namedValueExpr(ctx, k, v, shellVars),
-            ]),
-            indent + 1,
-            ctx.lazy,
-          ),
-        ]);
+        body = {
+          kind: 'form',
+          entries: [...params.entries()].map(([k, v]) => [k, namedValue(ctx, k, v, shellVars)]),
+        };
         dropContentType();
       }
     } else {
-      const looksXml = /^\s*<[?!\w]/.test(body);
-      optionEntries.push([
-        'rawBody',
-        textExpr(ctx, looksXml ? envifyXml(ctx, body) : body, shellVars),
-      ]);
+      const looksXml = /^\s*<[?!\w]/.test(text);
+      body = { kind: 'raw', text: bddText(ctx, looksXml ? envifyXml(ctx, text) : text, shellVars) };
+      if (looksXml) body = { kind: 'xml', doc: (body as { text: string }).text };
     }
   }
 
   // ---- headers: what is left, without browser noise, secrets from the environment ----
-  const kept: Array<[string, string]> = [];
   let dropped = 0;
   for (const header of headers) {
     const lower = header.name.toLowerCase();
@@ -597,165 +481,143 @@ function buildRequest(
       dropped++;
       continue;
     }
-    kept.push([header.name, namedValueExpr(ctx, header.name, header.value, shellVars)]);
+    given(
+      `I set the header ${quoted(header.name)} to ${quoted(namedValue(ctx, header.name, header.value, shellVars))}`,
+    );
   }
   if (dropped > 0)
     ctx.warn(
       `Dropped ${dropped} header(s) that describe the client rather than the API (Host, Content-Length, sec-*, User-Agent, Accept-Language ...); use --keep-all-headers to keep them`,
     );
 
-  // ---- query ----
-  const query: Array<[string, string]> = queryEntries.map(([name, value]): [string, string] => [
-    name,
-    Array.isArray(value)
-      ? `[${value.map((v) => namedValueExpr(ctx, name, v, shellVars)).join(', ')}]`
-      : namedValueExpr(ctx, name, value, shellVars),
-  ]);
+  // ---- query: carried in the path, so repeated names (tag=a&tag=b) survive - a table cannot hold them twice ----
+  let fullTarget = bddText(ctx, target, shellVars);
+  if (queryEntries.length > 0) {
+    const encode = (value: string) =>
+      value.includes('{{') || value.includes('${') ? value : encodeURIComponent(value);
+    const pairs: string[] = [];
+    for (const [name, value] of queryEntries) {
+      const values = Array.isArray(value) ? value : [value];
+      for (const v of values)
+        pairs.push(
+          `${encodeURIComponent(name)}=${encode(namedValue(ctx, name, v, shellVars))}`,
+        );
+    }
+    fullTarget = `${fullTarget}${fullTarget.includes('?') ? '&' : '?'}${pairs.join('&')}`;
+  }
 
-  const ordered: Array<[string, string]> = [];
-  if (kept.length > 0)
-    ordered.push([
-      'headers',
-      ctx.register('headers', key, objectLiteral(kept, indent + 1, ctx.lazy)),
-    ]);
-  if (query.length > 0)
-    ordered.push([
-      'queryParams',
-      ctx.register('queries', key, objectLiteral(query, indent + 1, ctx.lazy)),
-    ]);
-  // the one body (json / form / multipart / xml / raw), unless it is read from a file or built from a saved value
-  ordered.push(
-    ...optionEntries.map(([name, code]): [string, string] => [
-      name,
-      ctx.register('bodies', key, code),
-    ]),
-  );
   if (parsed.timeoutSeconds !== undefined)
-    ordered.push(['timeoutMs', String(Math.round(parsed.timeoutSeconds * 1000))]);
-  if (!parsed.followRedirects && !options.followRedirects) ordered.push(['maxRedirects', '0']);
-  // the client refuses a full URL in place of a path unless the call says it is on purpose
-  if (absolute) ordered.push(['absoluteUrl', 'true']);
+    ctx.warn(
+      `curl -m ${parsed.timeoutSeconds} is not applied: the BDD steps have no per-request timeout`,
+    );
   if (parsed.insecure)
     ctx.warn(
       'curl -k (insecure TLS) is not applied per request: set IGNORE_HTTPS_ERRORS=true in the .env file for this environment, or pass ignoreHTTPSErrors',
     );
 
-  const method = parsed.method.toLowerCase();
-  const verb = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'].includes(method)
-    ? method
-    : undefined;
-  const optionsText = ordered.length > 0 ? `, ${objectLiteral(ordered, indent)}` : '';
-  const pathCode = ctx.endpoint(textExpr(ctx, target, shellVars), target);
-  const call = verb
-    ? `apiClient.${verb}(${pathCode}${optionsText})`
-    : `apiClient.request(${quote(parsed.method)}, ${pathCode}${optionsText})`;
-  if (!verb)
+  const method = parsed.method.toUpperCase();
+  const verbKnown = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].includes(method);
+  if (!verbKnown)
     ctx.warn(
       `HTTP method ${parsed.method} is not one of the ApiClient's verbs; it is sent with apiClient.request()`,
     );
-  return { authLines, call };
-}
 
-const OK_MESSAGE =
-  'Expected a 2xx response but got ${response.status()}\\n${response.text().slice(0, 500)}';
-
-/** `.json.name` for a plain key, `.json['data[0].name']` for a path. */
-const access = (key: string) => (IDENTIFIER.test(key) ? `.${key}` : `[${quote(key)}]`);
-
-/** TypeScript source for a value in this repo's style. */
-function valueLiteral(value: unknown): string {
-  if (typeof value === 'string') return quote(value);
-  if (Array.isArray(value)) return `[${value.map(valueLiteral).join(', ')}]`;
-  if (value !== null && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>);
-    return entries.length === 0
-      ? '{}'
-      : `{ ${entries.map(([k, v]) => `${IDENTIFIER.test(k) ? k : quote(k)}: ${valueLiteral(v)}`).join(', ')} }`;
+  const noFollow = !parsed.followRedirects && !options.followRedirects;
+  const send: string[] = [];
+  if (body.kind === 'upload') {
+    send.push(`When I upload the file ${quoted(body.file)} as ${quoted(body.field)} to ${quoted(fullTarget)}`);
+  } else if (body.kind === 'json') {
+    send.push(`When I send a ${method} request to ${quoted(fullTarget)} with JSON:`);
+    send.push('  """', ...body.doc.split('\n').map((l) => `  ${l}`), '  """');
+  } else if (body.kind === 'xml') {
+    send.push(`When I send a ${method} request to ${quoted(fullTarget)} with XML:`);
+    send.push('  """', ...body.doc.split('\n').map((l) => `  ${l}`), '  """');
+  } else if (body.kind === 'form') {
+    send.push(`When I send a ${method} request to ${quoted(fullTarget)} with form data:`);
+    for (const [name, value] of body.entries) send.push(`  | ${tableCell(name)} | ${tableCell(value)} |`);
+  } else if (body.kind === 'raw') {
+    if (/\n/.test(body.text))
+      ctx.warn('The raw body spans several lines: the BDD raw-body step takes one line, so the newlines were kept escaped in the step text');
+    send.push(
+      `When I send a ${method} request to ${quoted(fullTarget)} with the raw body ${quoted(body.text)}`,
+    );
+  } else if (noFollow && method === 'GET') {
+    // the repo's own step (features/steps/protocols.ts) for a GET that must not follow redirects
+    send.push(`When I send a GET request to ${quoted(fullTarget)} without following redirects`);
+  } else {
+    send.push(`When I send a ${method} request to ${quoted(fullTarget)}`);
   }
-  return JSON.stringify(value);
+  return { givens, send };
 }
 
-function assertions(ctx: Context, directives: Directives, key: string): string[] {
+/** Expands a dotted expect-json path (`query.tag`, no brackets) into a nested object for the body-matches step. */
+function nestedObject(fieldPath: string, value: unknown): Record<string, unknown> | undefined {
+  if (/[[\]]/.test(fieldPath)) return undefined;
+  const parts = fieldPath.split('.').filter(Boolean);
+  if (parts.length === 0) return undefined;
+  let current: unknown = value;
+  for (let i = parts.length - 1; i >= 0; i--) current = { [parts[i] as string]: current };
+  return current as Record<string, unknown>;
+}
+
+function assertions(ctx: Context, directives: Directives): string[] {
   const lines: string[] = [];
-  const entry: ExpectedEntry = { json: [], headers: [], headersContain: [], bodyContains: [] };
-  const ref = (path: string) => `CONSTANTS.expected.${key}${path}`;
-  const objects = ctx.objects;
+  let keyword = 'Then';
+  const then = (text: string) => {
+    lines.push(`${keyword} ${text}`);
+    keyword = 'And';
+  };
 
   // ---- status ----
   const status = directives.expect;
   if (!status || /^2xx$/i.test(status)) {
-    lines.push(`expect(response.ok(), \`${OK_MESSAGE}\`).toBe(true);`);
+    then('the response is successful');
   } else if (/^[1-5]xx$/i.test(status)) {
-    const klass = status.charAt(0);
-    if (objects) entry.statusClass = klass;
-    lines.push(
-      `expect(Math.floor(response.status() / 100)).toBe(${objects ? ref('.statusClass') : klass});`,
-    );
+    const klass = Number(status.charAt(0));
+    then(`the response status is between ${klass * 100} and ${klass * 100 + 99}`);
   } else if (status.includes(',')) {
-    const list = `[${status.split(',').join(', ')}]`;
-    if (objects) entry.status = list;
-    lines.push(`expect(${objects ? ref('.status') : list}).toContain(response.status());`);
+    then(`the response status is one of ${quoted(status.split(',').join(', '))}`);
   } else {
-    if (objects) entry.status = status;
-    lines.push(
-      `expect(response.status(), \`Unexpected status; body: \${response.text().slice(0, 500)}\`).toBe(${objects ? ref('.status') : status});`,
-    );
+    then(`the response status is ${status}`);
   }
 
   // ---- body fields ----
   for (const check of directives.expectJson) {
     if (check.present) {
-      lines.push(`expect(response.has(${quote(check.path)})).toBe(true);`);
+      then(`the response field ${quoted(check.path)} exists`);
       continue;
     }
-    const matcher = check.value !== null && typeof check.value === 'object' ? 'toEqual' : 'toBe';
-    if (objects) entry.json.push([check.path, valueLiteral(check.value)]);
-    lines.push(
-      `expect(response.get(${quote(check.path)})).${matcher}(${objects ? ref(`.json${access(check.path)}`) : valueLiteral(check.value)});`,
-    );
+    const value = check.value;
+    if (typeof value === 'string') then(`the response field ${quoted(check.path)} equals ${quoted(value)}`);
+    else if (typeof value === 'number') then(`the response field ${quoted(check.path)} equals ${value}`);
+    else if (typeof value === 'boolean') then(`the response field ${quoted(check.path)} is ${value}`);
+    else if (value === null) {
+      ctx.warn(
+        `An expected JSON null at "${check.path}" cannot be expressed with the BDD response steps; that check was left out of the generated scenario`,
+      );
+    } else {
+      const nested = nestedObject(check.path, value);
+      if (!nested) {
+        ctx.warn(
+          `The expected value at "${check.path}" is an array or object under a path with an index: the BDD response steps cannot express it, so that check was left out of the generated scenario`,
+        );
+      } else {
+        then('the response body matches JSON:');
+        lines.push('  """', ...JSON.stringify(nested, null, 2).split('\n').map((l) => `  ${l}`), '  """');
+      }
+    }
   }
   // ---- headers ----
   for (const header of directives.expectHeader) {
-    const name = header.name.toLowerCase();
-    if (objects)
-      (header.contains ? entry.headersContain : entry.headers).push([name, quote(header.value)]);
-    const expected = objects
-      ? ref(`.${header.contains ? 'headersContain' : 'headers'}${access(name)}`)
-      : quote(header.value);
-    lines.push(
-      `expect(response.header(${quote(header.name)})).${header.contains ? 'toContain' : 'toBe'}(${expected});`,
+    then(
+      header.contains
+        ? `the response header ${quoted(header.name)} contains ${quoted(header.value)}`
+        : `the response header ${quoted(header.name)} is ${quoted(header.value)}`,
     );
   }
-  directives.expectBodyContains.forEach((text, index) => {
-    if (objects) entry.bodyContains.push(quote(text));
-    lines.push(
-      `expect(response.text()).toContain(${objects ? ref(`.bodyContains[${index}]`) : quote(text)});`,
-    );
-  });
-  if (directives.maxMs !== undefined) {
-    if (objects) entry.maxMs = directives.maxMs;
-    lines.push(
-      `expect(response.durationMs).toBeLessThan(${objects ? ref('.maxMs') : directives.maxMs});`,
-    );
-  }
-  if (directives.schema) {
-    ctx.usesFs = true;
-    lines.push(
-      `response.expectSchema(JSON.parse(fs.readFileSync(${quote(directives.schema)}, 'utf8')));`,
-    );
-  }
-  if (
-    objects &&
-    (entry.status ||
-      entry.statusClass ||
-      entry.json.length ||
-      entry.headers.length ||
-      entry.headersContain.length ||
-      entry.bodyContains.length ||
-      entry.maxMs !== undefined)
-  ) {
-    ctx.expected.set(key, entry);
-  }
+  for (const text of directives.expectBodyContains) then(`the response body contains ${quoted(text)}`);
+  if (directives.maxMs !== undefined) then(`the response time is under ${directives.maxMs} ms`);
+  if (directives.schema) then(`the response matches the JSON schema ${quoted(directives.schema)}`);
   return lines;
 }
 
@@ -768,84 +630,11 @@ function titleOf(entry: CurlEntry): string {
   return `${entry.parsed.method} ${url}`;
 }
 
-/** The CONSTANTS object: what every command sends (queries, headers, bodies) and what every command expects, named per command. */
-function constantsBlock(ctx: Context): string[] {
-  const sections: Array<[string, string, string[]]> = [];
-  const describe: Record<string, string> = {
-    queries: 'query parameters sent',
-    headers: 'headers sent (secrets are read from the environment)',
-    bodies: 'request bodies sent (secrets are read from the environment)',
-  };
-  for (const section of ['queries', 'headers', 'bodies']) {
-    const entries = ctx.constants.get(section);
-    if (!entries || entries.length === 0) continue;
-    sections.push([
-      section,
-      describe[section] as string,
-      entries.map((e) => entryCode(e.name, e.code)),
-    ]);
-  }
-  if (ctx.expected.size > 0) {
-    const lines = [...ctx.expected.entries()].map(([key, e]) => {
-      const fields: string[] = [];
-      if (e.status) fields.push(`status: ${e.status}`);
-      if (e.statusClass) fields.push(`statusClass: ${e.statusClass}`);
-      const group = (name: string, list: Array<[string, string]>) => {
-        if (list.length > 0)
-          fields.push(
-            `${name}: { ${list.map(([k, v]) => `${IDENTIFIER.test(k) ? k : quote(k)}: ${v}`).join(', ')} }`,
-          );
-      };
-      group('json', e.json);
-      group('headers', e.headers);
-      group('headersContain', e.headersContain);
-      if (e.bodyContains.length > 0) fields.push(`bodyContains: [${e.bodyContains.join(', ')}]`);
-      if (e.maxMs !== undefined) fields.push(`maxMs: ${e.maxMs}`);
-      return `${key}: { ${fields.join(', ')} },`;
-    });
-    sections.push(['expected', 'what each command checks', lines]);
-  }
-  if (sections.length === 0) return [];
-  return [
-    '/** Everything the commands send and expect. Change a value here and every step that uses it follows. */',
-    'const CONSTANTS = {',
-    ...sections.flatMap(([name, comment, entries]) => [
-      `  // ${comment}`,
-      `  ${name}: {`,
-      ...entries.flatMap((entry) => entry.split('\n').map((line) => `    ${line}`)),
-      '  },',
-    ]),
-    '};',
-    '',
-  ];
-}
-
-/** `name: code,` where a multi-line code (an object) keeps its closing brace aligned. */
-function entryCode(name: string, code: string): string {
-  // a body that is one expression reading the environment (an XML text with a password in it) is a getter like the
-  // values inside an object: a missing variable names itself when the body is used, not when the file loads
-  if (code.includes('env.get(') && !/^[{[]/.test(code))
-    return `get ${name}() {\n  return ${code};\n},`;
-  return `${name}: ${code},`;
-}
-
-/** The ENDPOINTS object: where every call goes. */
-function endpointsBlock(ctx: Context): string[] {
-  if (ctx.endpoints.size === 0) return [];
-  return [
-    '/** Where each call goes. When an endpoint moves, change it here. */',
-    'const ENDPOINTS = {',
-    ...[...ctx.endpoints.entries()].map(([name, code]) => `  ${name}: ${code},`),
-    '};',
-    '',
-  ];
-}
-
 function indentLines(lines: string[], pad: string): string[] {
   return lines.flatMap((line) => line.split('\n').map((l) => (l === '' ? '' : `${pad}${l}`)));
 }
 
-/** Turns parsed curl commands into a Playwright spec that uses the framework's own `apiClient`, auth providers and assertions. */
+/** Turns parsed curl commands into a Gherkin feature that uses the package's existing API step vocabulary. */
 export function generateTests(entries: CurlEntry[], options: GenerateOptions): GeneratedTests {
   const ctx = new Context(options, options.params ?? []);
   const tag = options.tag ?? '@api';
@@ -864,7 +653,7 @@ export function generateTests(entries: CurlEntry[], options: GenerateOptions): G
       `The commands call ${hosts.size} different hosts (${[...hosts].join(', ')}), so full URLs are kept instead of using API_BASE_URL`,
     );
 
-  // Group: flows are consecutive entries sharing a flow name; everything else is its own test.
+  // Group: flows are consecutive entries sharing a flow name; everything else is its own scenario.
   type Unit = { flow?: string; entries: CurlEntry[] };
   const units: Unit[] = [];
   for (const entry of entries) {
@@ -878,35 +667,32 @@ export function generateTests(entries: CurlEntry[], options: GenerateOptions): G
 
   const body: string[] = [];
   const seenTitles = new Map<string, number>();
-  const unitTitles = units.map((unit) => {
-    const tags = [tag, ...new Set(unit.entries.flatMap((e) => e.directives.tags))]
-      .filter(Boolean)
-      .join(' ');
+  units.forEach((unit) => {
+    const tags = [
+      ...new Set([tag, ...unit.entries.flatMap((e) => e.directives.tags)].filter(Boolean)),
+    ];
+    const skipReason = unit.entries.map((e) => e.directives.skip).find(Boolean);
+    if (skipReason !== undefined) tags.push('@skip');
     const base = unit.flow !== undefined ? unit.flow : titleOf(unit.entries[0] as CurlEntry);
     const count = (seenTitles.get(base) ?? 0) + 1;
     seenTitles.set(base, count);
     // Playwright refuses two tests with the same title in one file: a repeat gets its line number.
-    return `${count === 1 ? base : `${base} (line ${(unit.entries[0] as CurlEntry).line})`} ${tags}`.trim();
-  });
+    const title =
+      count === 1 ? base : `${base} (line ${(unit.entries[0] as CurlEntry).line})`;
 
-  units.forEach((unit, unitIndex) => {
-    const title = unitTitles[unitIndex] as string;
+    ctx.saved = new Set(
+      unit.flow !== undefined ? unit.entries.flatMap((e) => e.directives.save.map((s) => s.variable)) : [],
+    );
+    // saved values are only known once earlier steps have run; start empty and add as each save is emitted
+    const declaredSaved = ctx.saved;
     ctx.saved = new Set();
+
     const lines: string[] = [];
     const isFlow = unit.flow !== undefined;
-
-    if (isFlow) {
-      const declared = unit.entries.flatMap((e) => e.directives.save.map((s) => s.variable));
-      for (const variable of new Set(declared)) lines.push(`let ${variable} = '';`);
-    }
-    unit.entries.forEach((entry, entryIndex) => {
-      const stepLines: string[] = [];
+    unit.entries.forEach((entry) => {
       ctx.inlineSecrets = entry.directives.inlineSecrets === true;
-      const key = ctx.keyFor(entry);
-      const request = buildRequest(ctx, entry.parsed, keepHost, 0, key);
-      stepLines.push(...request.authLines);
-      stepLines.push(`const response = await ${request.call};`);
-      stepLines.push(...assertions(ctx, entry.directives, key));
+      const request = buildRequest(ctx, entry.parsed, keepHost);
+      lines.push(...request.givens, ...request.send, ...assertions(ctx, entry.directives));
       for (const save of entry.directives.save) {
         if (!isFlow) {
           ctx.warn(
@@ -914,85 +700,49 @@ export function generateTests(entries: CurlEntry[], options: GenerateOptions): G
           );
           continue;
         }
-        stepLines.push(`${save.variable} = String(response.require(${quote(save.path)}));`);
+        lines.push(`And I remember the response field ${quoted(save.path)} as ${quoted(save.variable)}`);
         ctx.saved.add(save.variable);
       }
       for (const warning of entry.parsed.warnings) ctx.warn(`line ${entry.line}: ${warning}`);
-      if (isFlow) {
-        lines.push(
-          `await test.step(${quote(titleOf(entry).replace(/\s+@\w+/g, '') || `Step ${entryIndex + 1}`)}, async () => {`,
-          ...indentLines(stepLines, '  '),
-          '});',
-        );
-      } else {
-        lines.push(...stepLines);
-      }
     });
+    void declaredSaved;
 
     const first = unit.entries[0] as CurlEntry;
-    const skipReason = unit.entries.map((e) => e.directives.skip).find(Boolean);
-    const declaration = skipReason !== undefined ? 'test.skip' : 'test';
-    const origin = `curl ${isFlow ? `commands from line ${first.line}` : `command on line ${first.line}`}`;
-    body.push(`// ${origin}${skipReason ? ` - skipped: ${skipReason.replace(/\n/g, ' ')}` : ''}`);
-    body.push(`${declaration}(${quote(title)}, async ({ apiClient }) => {`);
+    body.push(
+      `# curl ${isFlow ? `commands from line ${first.line}` : `command on line ${first.line}`}${skipReason ? ` - skipped: ${skipReason.replace(/\n/g, ' ')}` : ''}`,
+    );
+    if (tags.length > 0) body.push(tags.join(' '));
+    body.push(`Scenario: ${title}`);
     body.push(...indentLines(lines, '  '));
-    body.push('});');
     body.push('');
   });
 
-  const testImport = options.testImport ?? '@automation/referenced-automation-api';
-  const apiImport = options.apiImport ?? '@automation/referenced-automation-api';
-  const imports: string[] = [];
-  if (ctx.usesFs) imports.push("import * as fs from 'node:fs';");
-  if (ctx.usesEnv && options.projectDir)
-    imports.push("import * as nodePath from 'node:path';");
-  if (ctx.usesEnv)
-    imports.push("import { loadEnv } from '@automation/referenced-automation-utils';");
-  const authClasses = [...ctx.authClasses].sort();
-  if (testImport === apiImport)
-    imports.push(
-      `import { ${[...authClasses, 'expect', 'test'].join(', ')} } from ${quote(testImport)};`,
-    );
-  else {
-    if (authClasses.length > 0)
-      imports.push(`import { ${authClasses.join(', ')} } from ${quote(apiImport)};`);
-    imports.push(`import { expect, test } from ${quote(testImport)};`);
-  }
+  // placeholders produced inside XML bodies (envifyXml) register here too
+  for (const match of body.join('\n').matchAll(/\{\{env:([A-Z][A-Z0-9_]*)/g))
+    ctx.envVars.add(match[1] as string);
 
   const title = options.title ?? path.basename(options.source).replace(/\.[^.]+$/, '');
   const header = [
-    `// Generated by api-curl-to-playwright from ${options.source}.`,
-    '// Edit freely - or keep the curl file as the source of truth and regenerate to a new file.',
+    `# Generated by api-curl-to-playwright from ${options.source}.`,
+    '# Edit freely - or keep the curl file as the source of truth and regenerate to a new file.',
     ...(ctx.envVars.size > 0
       ? [
-          `// Values recognised as secrets are read from the environment, not written into this file; set (e.g. in .env.<ENV>.local): ${[...ctx.envVars].sort().join(', ')}`,
-          '// Anything the converter did not recognise as a secret is written as it was in the curl command: review this file before committing it.',
+          `# Values recognised as secrets are read from the environment, not written into this file; set (e.g. in .env.<ENV>.local): ${[...ctx.envVars].sort().join(', ')}`,
+          '# Anything the converter did not recognise as a secret is written as it was in the curl command: review this file before committing it.',
         ]
       : []),
   ];
   const origins = [...ctx.origins].sort();
   if (!keepHost && origins.length > 0)
     header.push(
-      `// Requests go to API_BASE_URL - set it to ${origins[0]} to call what the curl file called.`,
+      `# Requests go to API_BASE_URL - set it to ${origins[0]} to call what the curl file called.`,
     );
 
   const code = [
     ...header,
-    ...imports,
+    `Feature: ${title}`,
     '',
-    ...(ctx.usesEnv
-      ? [
-          options.projectDir
-            ? `const env = loadEnv({ dir: nodePath.resolve(__dirname, ${quote(options.projectDir)}) });`
-            : 'const env = loadEnv();',
-          '',
-        ]
-      : []),
-    ...constantsBlock(ctx),
-    ...endpointsBlock(ctx),
-    `test.describe(${quote(title)}, () => {`,
     ...indentLines(body, '  ').slice(0, -1),
-    '});',
     '',
   ].join('\n');
 
