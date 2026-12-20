@@ -52,7 +52,7 @@ test('gets a user', async ({ apiClient }) => {
 
 ## Windows first run
 
-Everything below is PowerShell, started in the folder this repo is checked out in (`cd C:\Projects\referenced-automation-api`). Pure API tests need no browser; the few tests that use a Playwright `page` (`tests/mock/routeMock.spec.ts`, `tests/mock/recorder.spec.ts`) need Chromium once.
+Everything below is PowerShell, started in the folder this repo is checked out in (`cd C:\Projects\referenced-automation-api`). Pure API tests need no browser; the few scenarios that use a Playwright `page` (route mocking and record/replay, `features/route-mocking.feature` and `features/record-replay.feature`) need Chromium once.
 
 ```powershell
 .\scripts\setup.bat                    # npm ci. In PowerShell the .\ is required; scripts\setup.bat works only in cmd.exe
@@ -66,17 +66,14 @@ npm test                               # bddgen + every test; all of them should
 Run less than everything (forward slashes, also on Windows):
 
 ```powershell
-npx playwright test tests/baseUrl.spec.ts          # one file
-npx playwright test tests/baseUrl.spec.ts:25       # the test at line 25
-npx playwright test -g "joinUrl"                   # by (part of) the test title
-npx playwright test --project=chromium             # one project
-npm run test:bdd                                   # only the Gherkin features (it runs bddgen first)
+npx bddgen; npx playwright test -g "joinUrl"       # by (part of) the scenario title (bddgen first, as npm test does)
+npx playwright test --project=bdd                  # the one and only project: the Gherkin features
 ```
 
 Set an environment variable for one run, then undo it (`ENV=stage npx playwright test` is bash syntax and fails in PowerShell):
 
 ```powershell
-$env:ENV = "stage"; $env:LOG_LEVEL = "debug"; npx playwright test tests/baseUrl.spec.ts
+$env:ENV = "stage"; $env:LOG_LEVEL = "debug"; npm test
 Remove-Item Env:ENV, Env:LOG_LEVEL
 ```
 
@@ -93,7 +90,7 @@ Common first errors:
 |---|---|---|
 | `'tsc' is not recognized as an internal or external command` (or `'playwright'`, `'eslint'`, `'rimraf'`, `'bddgen'`) | There is no `node_modules`: the install did not run or stopped with an error. | Run `.\scripts\setup.bat` again and read the **first** error it prints (registry not reachable, `NPM_REGISTRY_URL` wrong, an `@automation/*` version not published - then use `--local`). `Test-Path node_modules\.bin\tsc.cmd` must say `True`. |
 | `Cannot find module '...\dist\...'` (`dist\index.js`, `dist\cli\curlToTests.js`) | The TypeScript has not been compiled yet: `dist/` is git-ignored and built on demand. | `npm run build`. (`npm test` builds first on its own.) If the path is inside `node_modules\@automation\referenced-automation-utils\dist`, that dependency was installed without being built: build and pack it by running `.\scripts\setup.bat --local` (needs `..\referenced-automation-utils` checked out next to this repo). |
-| `Error: No tests found` | The file pattern matched nothing. Backslash paths (`tests\baseUrl.spec.ts`) are the usual cause: Playwright takes the argument as a regular expression, where `\b` is not a path separator. Running from another folder, or a file that is not under `tests/` and named `*.spec.ts`, does the same. | `npx playwright test tests/baseUrl.spec.ts` (forward slashes), from the repo root; or select by title with `-g "title"`. |
+| `Error: No tests found` | The pattern matched nothing: every test here is a Gherkin scenario, generated into `.features-gen/` by `bddgen`. Running `npx playwright test` without `bddgen` first (or from another folder) finds nothing or runs a stale generation. | Run `npm test` (it runs `bddgen` first), from the repo root; or select scenarios by title with `-g "title"`. |
 | `error TS5108: Option 'moduleResolution=node10' has been removed` in `tsconfig.json` (VS Code or a machine with TypeScript 7) | TypeScript 7 removed `moduleResolution: "node"`; it has nothing to do with the Node.js version | `tsconfig.json` now uses `"module": "node16"` and `"moduleResolution": "node16"` (same compiled output): `git pull`, or change those two lines by hand |
 | `Illegal characters in path` mentioning `*.tgz` | An old `clean` script (`rimraf dist *.tgz`): Windows does not expand the `*` and rimraf passed it on as a file name. | Fixed: the script is `rimraf --glob dist "*.tgz"`. Pull the latest version of the repo and run `npm run clean` again. |
 | `'api-curl-to-playwright' is not recognized as an internal or external command` | A package's own `bin` commands are not linked into its own `node_modules/.bin`; `npx api-curl-to-playwright` works only in a project that **depends on** this package. | Inside this repo use `npm run curl-to-tests -- curl/examples.curl` (note the `--`) or `node dist/cli/curlToTests.js curl/examples.curl` after `npm run build`. |
@@ -222,7 +219,7 @@ registerDataSteps({ Given, Then });          // variables, random data, dates, e
 registerApiSteps({ Given, When, Then });     // requests, auth, headers, bodies, assertions, polling
 ```
 
-`npm test` runs `bddgen && playwright test`; `npm run test:bdd` only the features; `BDD_TAGS` is not needed - use `--grep @smoke`.
+`npm test` runs `bddgen && playwright test` - the features are the whole suite (this repo is BDD-only); `BDD_TAGS` is not needed - use `--grep @smoke`.
 Every string, docstring and table cell understands `{{placeholders}}` (saved values, `{{env:X|fallback}}`, `{{uuid}}`, `{{random:email}}`, `{{date:+7d}}`);
 an unresolvable one fails the step. The sample features in `features/` run against the in-process server in `tests/support/testServer.ts`.
 `registerDataSteps` is also in the UI package, with the SAME step texts - when a project's features use both, register it once (from either package), or the BDD tool reports ambiguous steps.
@@ -237,8 +234,8 @@ or a terminal, in a file, with optional `# key: value` lines saying what to chec
 Inside this repo run the converter through the npm script `curl-to-tests` (everything after `--` goes to the tool):
 
 ```bash
-npm run curl-to-tests -- curl/examples.curl             # writes tests/generated/examples.spec.ts
-npm run curl-to-tests -- curl/ --out tests/api --flow    # a folder of curl files, each one a single flow
+npm run curl-to-tests -- curl/examples.curl             # writes features/examples.feature
+npm run curl-to-tests -- curl/ --out features --flow     # a folder of curl files, each one a single flow
 pbpaste | npm run curl-to-tests -- - --stdout            # straight from the clipboard (macOS)
 ```
 
@@ -259,32 +256,28 @@ Get-Clipboard | npm run curl-to-tests -- - --stdout     # straight from the clip
 curl -X POST https://api.example.com/users -H 'Content-Type: application/json' -H 'Authorization: Bearer abc' -d '{"name":"Ada"}'
 ```
 
-becomes - with every value in one place at the top, and the steps only referring to it:
+becomes a Gherkin scenario using this package's step vocabulary - secrets are `{{env:…}}` placeholders, never values:
 
-```ts
-const CONSTANTS = {                                   // what every command sends and expects
-  bodies: { createAUser: { name: 'Ada' } },
-  expected: { createAUser: { status: 201, json: { name: 'Ada' } } },
-};
-const ENDPOINTS = { users: '/users' };                // where each call goes
-
-test('Create a user @api', async ({ apiClient }) => {
-  apiClient.setAuth(new BearerAuth(env.get('API_TOKEN')));          // the token is read from the environment, not written into the test
-  const response = await apiClient.post(ENDPOINTS.users, { json: CONSTANTS.bodies.createAUser, maxRedirects: 0 });
-  expect(response.status(), `Unexpected status; body: ${response.text().slice(0, 500)}`).toBe(CONSTANTS.expected.createAUser.status);
-  expect(response.get('name')).toBe(CONSTANTS.expected.createAUser.json.name);
-});
+```gherkin
+Scenario: Create a user
+  Given I am authenticated with the bearer token "{{env:API_TOKEN}}"
+  When I send a POST request to "/users" with JSON:
+    """
+    { "name": "Ada" }
+    """
+  Then the response status is 201
+  And the response field "name" equals "Ada"
 ```
 
-Change a body, a query parameter, a header or an expected value in `CONSTANTS`; move an endpoint in `ENDPOINTS` - every step that uses it follows. Values that read the environment (passwords, tokens, anything named like a secret) are getters, so a missing variable names itself when it is used; values that only exist while a flow runs (`{{userId}}` saved from an earlier step) stay in the step. `--inline` writes everything in the steps instead.
+The generated scenarios use only steps that already exist (`src/bdd` and the project's `features/steps`), so a generated `.feature` runs as it is in any project that registers this package's steps. Anything the step vocabulary cannot express exactly (a body read from a file with `-d @file`, a per-request timeout from `-m`, extra multipart fields beyond the one uploaded file, an expected JSON `null`, an expectation under an indexed path) is left out of the scenario and reported as a converter warning instead - `--strict` turns warnings into a failure.
 
-- Calls map onto the framework: `apiClient.get/post/...`, `queryParams`, `json` / `form` / `xml` / `multipart` / `rawBody`, `BearerAuth` / `BasicAuth` / `ApiKeyAuth`, `timeoutMs`; the host moves to `API_BASE_URL` (kept in full when the commands call several hosts, or with `--keep-host`).
-- **Secrets the converter recognises are read from the environment, not written into the file** - it is not a guarantee that no secret is written. Recognised: anything NAMED like a password (`password`, `passwd`, `pwd`), `pin`, `otp`, token, secret (`client_secret`), credential, api key (`x-api-key`), authorization, signature, session or cookie - in a header, query, form field, JSON key or XML element/attribute - plus `-u user:pass`, and a token-looking URL path segment (a JWT, a long opaque string, the value after `/token/`). They become `env.get('API_...')` getters; the command prints which variables to set (the names and the rule behind them are in [`.env.example`](.env.example): `API_USER`, `API_PASSWORD`, `API_TOKEN`, `API_KEY`, and `API_<NAME>` for any other, such as `API_COOKIE`; keep them in `.env.<ENV>.local`, template [`.env.local.example`](.env.local.example)). A secret under any OTHER name, or one in free text, is written as it was in the curl command - `--param 'accountNumber=ACCOUNT'` adds names, and **review the generated file before committing it**. `# secret: inline` writes deliberately fake credentials (a wrong-password test) as they are.
-- The command **will not overwrite** an existing spec (it may hold edits): it stops with a message and writes nothing unless you pass `--force`. A spec written inside a Playwright project reads its `.env.<ENV>` files from that project's folder, whatever directory the run starts in. A full URL (several hosts, `--keep-host`) is sent with `absoluteUrl: true`.
-- Without `-L` curl does not follow redirects, so the test sets `maxRedirects: 0` (`--follow-redirects` changes that). `$VAR` / `${VAR}` in a command become environment reads. Browser-added headers (sec-fetch-*, user-agent, accept-language) are dropped unless `--keep-all-headers`.
+- Calls map onto the framework's steps: send steps for each method, JSON / form / XML / raw bodies, the file-upload step, bearer / basic / API-key authentication steps; the host moves to `API_BASE_URL` (kept in full when the commands call several hosts, or with `--keep-host`).
+- **Secrets the converter recognises are read from the environment, not written into the file** - it is not a guarantee that no secret is written. Recognised: anything NAMED like a password (`password`, `passwd`, `pwd`), `pin`, `otp`, token, secret (`client_secret`), credential, api key (`x-api-key`), authorization, signature, session or cookie - in a header, query, form field, JSON key or XML element/attribute - plus `-u user:pass`, and a token-looking URL path segment (a JWT, a long opaque string, the value after `/token/`). They become `{{env:API_...}}` placeholders; the command prints which variables to set (the names and the rule behind them are in [`.env.example`](.env.example): `API_USER`, `API_PASSWORD`, `API_TOKEN`, `API_KEY`, and `API_<NAME>` for any other, such as `API_COOKIE`; keep them in `.env.<ENV>.local`, template [`.env.local.example`](.env.local.example)). A secret under any OTHER name, or one in free text, is written as it was in the curl command - `--param 'accountNumber=ACCOUNT'` adds names, and **review the generated file before committing it**. `# secret: inline` writes deliberately fake credentials (a wrong-password test) as they are.
+- The command **will not overwrite** an existing feature (it may hold edits): it stops with a message and writes nothing unless you pass `--force`. A generated feature reads its `.env.<ENV>` files from the folder of the BDD project it runs in, whatever directory the run starts in.
+- Without `-L` curl does not follow redirects, so a GET scenario uses the "without following redirects" step (`--follow-redirects` changes that). `$VAR` / `${VAR}` in a command become environment reads. Browser-added headers (sec-fetch-*, user-agent, accept-language) are dropped unless `--keep-all-headers`.
 - Anything that could not be converted exactly is listed (`note:`), and `--strict` turns that into a failure. `toCurl(request)` goes the other way - a pasteable command from a request, credentials masked.
 
-`curl/examples.curl` is a worked example (`npm run curl-to-tests -- curl/examples.curl`); `tests/generated/examples.spec.ts` is what it produces and runs in this repo's suite (a test fails if the committed file drifts from the converter's output).
+`curl/examples.curl` is a worked example (`npm run curl-to-tests -- curl/examples.curl`); `features/generated-examples.feature` is what it produces and runs in this repo's suite (a scenario in `features/curl-converter.feature` fails if the committed file drifts from the converter's output).
 
 ## Reusable helpers beyond the basics
 
@@ -363,7 +356,7 @@ Remove-Item Env:ENV                                 # undo it for the rest of th
 
 ## Configuration reference
 
-Every environment variable this repo reads - directly, or through the shared `createPlaywrightConfig` / `loadEnv` / logger code of [`referenced-automation-utils`](https://github.com/achaljoshi/referenced-automation-utils) - in the order of [`.env.example`](.env.example), which documents each one in full (valid values, whether a `.env` file or only the real environment is read, an example). `tests/envDocs.spec.ts` fails when this table, `.env.example` and the code drift apart. Secrets (the **YES** rows) belong in `.env.<ENV>.local` (template: [`.env.local.example`](.env.local.example)) or the CI secret store, never in a committed file.
+Every environment variable this repo reads - directly, or through the shared `createPlaywrightConfig` / `loadEnv` / logger code of [`referenced-automation-utils`](https://github.com/achaljoshi/referenced-automation-utils) - in the order of [`.env.example`](.env.example), which documents each one in full (valid values, whether a `.env` file or only the real environment is read, an example). The framework-compliance scenarios (`features/framework-compliance.feature`) fail when this table, `.env.example` and the code drift apart. Secrets (the **YES** rows) belong in `.env.<ENV>.local` (template: [`.env.local.example`](.env.local.example)) or the CI secret store, never in a committed file.
 
 **Shared keys** (marked "shared" below) are implemented in utils and mean the same in every repo of the family: the Playwright run settings, logging, `ENV`, the `REMOTE_*` keys. Utils documents them in its own [`.env.example`](https://github.com/achaljoshi/referenced-automation-utils/blob/master/.env.example) and README ("Configuration reference"), together with the keys this repo does not use (`BASE_URL`, the mainframe `S3270_PATH` / `TN3270_TIMEOUT_MS`, the `REMOTE_*` keys not listed here). **Repo-specific keys** (marked "repo-specific") exist only in this API suite: `API_VIA_REMOTE`, `REMOTE_API_BASE_URL`, the converter credentials `API_USER` / `API_PASSWORD` / `API_TOKEN` / `API_KEY` / `API_COOKIE` (any other secret the converter finds is `API_<NAME>`), the sample-feature keys and the script and pipeline keys. `API_BASE_URL` is the shared base-URL key under this repo's name.
 
@@ -591,7 +584,7 @@ Same as `referenced-automation-utils`: VS Code prompts for the recommended exten
 
 `tests/support/testServer.ts` spins up a tiny in-process Express server exposing every feature above (all methods, auth-protected routes, paginated endpoints, an XML echo endpoint, a multipart upload endpoint). It's intentionally not a live third-party API - fast, deterministic, and works offline/in CI without flaking on network conditions outside this repo's control.
 
-**Where the behaviours are tested.** What a person would recognise as the API doing something is a Gherkin scenario in `features/` (`npm run test:bdd` runs only those), against the in-process server above:
+**Where the behaviours are tested.** Everything in this repo is a Gherkin scenario in `features/` (`npm test` runs them - this repo is BDD-only, there are no plain `*.spec.ts` tests), against the in-process server above:
 
 | Behaviour | Feature |
 | --- | --- |
@@ -605,19 +598,10 @@ Same as `referenced-automation-utils`: VS Code prompts for the recommended exten
 
 The steps that only this repo needs (counters of the test server, a gateway, other hosts, "I try to ..." for requests that must fail, paging, the mock service, extra authentication schemes) are in `features/steps/*.ts`; the shared vocabulary is in `src/bdd`. Tags are unchanged: `--grep @smoke` and `--grep @regression` select the same behaviours as before (a feature carries the tag its old tests had).
 
-**What stays a plain spec, and why.** These test the framework itself, not an API behaviour a person would describe:
+**The framework itself is tested as scenarios too.** Behaviours that are not something a person would describe as the API doing something - the library's own API (header get/remove, `{path}` parameters, object-to-XML, retry callbacks, poll errors and limits, response matchers, the exchange log and its masking, `joinUrl`, the refusal of a full URL, auth providers used without a client, a proxy, a timeout), the mock tools' internals, the fixtures and the remote-host plumbing - are scenarios using an internal step vocabulary in `features/steps/` (files such as `client.ts`, `advanced.ts`, `mock-server.ts`, `remote.ts`, `fixtures-internal.ts`), grouped in features such as `mock-server`, `route-mocking`, `record-replay`, `remote-host`, `api-fixtures`, `response-assertions`, `base-url` and `utils-contract`. Fixture and remote scenarios that must observe a separate Playwright process use a nested-run harness step over the unchanged helpers in `tests/support/`. Record-and-play is driven from steps as well: `features/record-replay.feature` records traffic in one scenario and replays the named recording in a later one. The conversion of every former plain spec is traced in [`docs/BDD_CONVERSION.md`](docs/BDD_CONVERSION.md).
 
-| Spec | Why it is not a feature |
-| --- | --- |
-| `tests/envDocs.spec.ts`, `tests/windowsDocs.spec.ts` | documentation / environment / Windows drift guards |
-| `tests/curlConverter.spec.ts`, `tests/generated/examples.spec.ts` | the converter and its drift check (the committed example must equal what the converter writes) |
-| `tests/utilsContract.spec.ts` | "does what this package imports from utils still exist" |
-| `tests/apiFixtures.spec.ts`, `tests/remoteFixtures.spec.ts`, `tests/remote/` | fixtures, project options and the remote-host plumbing, some in a separate Playwright process |
-| `tests/assertions.spec.ts` | units of the response helpers and an oracle of the step vocabulary itself (a step must FAIL when it should) |
-| `tests/apiClient.spec.ts`, `tests/apiAdvanced.spec.ts`, `tests/baseUrl.spec.ts`, `tests/auth.spec.ts` | the library's own API: header get/remove, `{path}` parameters, object-to-XML, retry callbacks, poll errors and limits, response matchers, the exchange log and its masking, `joinUrl`, the refusal of a full URL, auth providers used without a client, a proxy, a timeout |
-| `tests/mock/mockServer.spec.ts` | handler functions and the server's own lifecycle (localhost only, throwing handlers, `stop()`, a taken port) |
-| `tests/mock/routeMock.spec.ts`, `tests/mock/recorder.spec.ts` | `mockApiRoute` / `recordApiTraffic` take a Playwright `page`, callbacks and files; a step vocabulary would only restate their signatures (these two need Chromium once) |
+The one thing that is not a scenario: the TypeScript-typing assertions for the BDD equality steps ("a string field is not a number") cannot run at runtime, so they live in `tests/support/typingAssertions.ts` and are checked by the typecheck gate (`npm run typecheck`) - a type regression fails compilation instead of a test. Their runtime companions (the equality steps' failure messages, `as text`, `is not empty` semantics) were part of the old spec's runtime sub-assertions and are not separately covered; see the traceability table.
 
-`tests/envDocs.spec.ts` keeps [`.env.example`](.env.example), the [Configuration reference](#configuration-reference) table and [`.env.local.example`](.env.local.example) in step with the code (every variable the code or the shared utils config reads is documented, nothing else is), and `tests/windowsDocs.spec.ts` checks that every `bin` of this package has an npm script, that no document shows `npx <this package's own command>` without saying it is for a dependent project, that the Windows first-run section exists, and runs `npm run curl-to-tests -- --help` for real.
+The documentation / environment / Windows drift guards are the scenarios in `features/framework-compliance.feature`: they keep [`.env.example`](.env.example), the [Configuration reference](#configuration-reference) table and [`.env.local.example`](.env.local.example) in step with the code (every variable the code or the shared utils config reads is documented, nothing else is), check that every `bin` of this package has an npm script, that no document shows `npx <this package's own command>` without saying it is for a dependent project, that the Windows first-run section exists, and run `npm run curl-to-tests -- --help` for real.
 
-`tests/utilsContract.spec.ts` is a thin check that what this package imports from `@automation/referenced-automation-utils` is still exported there; the behaviour of utils itself (crypto, dates, random data, DB, e-mail, SFTP ...) is tested in the utils package, which owns it.
+`features/utils-contract.feature` is a thin check that what this package imports from `@automation/referenced-automation-utils` is still exported there; the behaviour of utils itself (crypto, dates, random data, DB, e-mail, SFTP ...) is tested in the utils package, which owns it.
