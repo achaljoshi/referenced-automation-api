@@ -45,3 +45,16 @@ Feature: Authentication
     And I am authenticated with the bearer token "{{token}}"
     When I send a GET request to "/protected/bearer"
     Then the response status is 200
+
+  Scenario: The identity-provider call is in the exchange log, with the credentials and the token masked
+    Given I generate a random uuid called "tenant"
+    And I am authenticated with OAuth2 client credentials "client" and "secret" at the token path "/oauth/token-counted?tenant={{tenant}}"
+    When I send a GET request to "/protected/oauth"
+    Then the response status is 200
+    And the exchange log starts with the masked token call followed by the API call
+
+  Scenario: A provider that cannot log in again is not retried on 401
+    Given I am authenticated as "user" with the password "WRONG"
+    When I send a GET request to "/protected/basic"
+    Then the response status is 401
+    And the client exchange log has 1 entries

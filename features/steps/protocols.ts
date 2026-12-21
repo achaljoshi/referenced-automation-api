@@ -1,6 +1,5 @@
 import { createBdd } from 'playwright-bdd';
 import { test } from './fixtures';
-import { sendRequest } from './helpers';
 
 const { When, Then } = createBdd(test);
 
@@ -50,12 +49,5 @@ When(
       body: vars.interpolate(body),
       version,
     });
-  },
-);
-
-When(
-  'I send a GET request to {string} without following redirects',
-  async ({ apiClient, vars, apiScenario }, path: string) => {
-    await sendRequest({ apiClient, vars, apiScenario }, 'GET', path, { maxRedirects: 0 });
   },
 );

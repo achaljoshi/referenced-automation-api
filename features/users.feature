@@ -68,3 +68,20 @@ Feature: Users API
     When I send a GET request to "/users"
     Then the response time is under 2000 ms
     And the response matches the JSON schema "tests/support/users.schema.json"
+
+  Scenario: The fluent response checks chain on one response
+    When I send a GET request to "/users/1"
+    Then the response status is 200
+    And the response value of "name" is "Ada Lovelace" according to the response helper
+    And the response matches the JSON schema:
+      """
+      {
+        "type": "object",
+        "required": ["id", "name", "email"],
+        "properties": { "id": { "type": "integer" }, "name": { "type": "string" } }
+      }
+      """
+
+  Scenario: Expecting the wrong status throws a readable error
+    When I send a GET request to "/users/999"
+    Then expecting the response status 200 throws a message matching "Expected status 200 but got 404"

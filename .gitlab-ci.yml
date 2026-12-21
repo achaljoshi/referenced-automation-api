@@ -158,7 +158,7 @@ audit:
   allow_failure: true
   script:
     - npm ci
-    - npx automation-framework-audit --out audit-reports ${AUDIT_RUN_GATES:+--run}
+    - npx automation-framework-audit --out audit-reports --fail-on high ${AUDIT_RUN_GATES:+--run}
   artifacts:
     when: always
     paths:

@@ -24,7 +24,6 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "install:extensions": "node scripts/install-vscode-extensions.js",
     "test": "bddgen && playwright test",
-    "test:bdd": "bddgen && playwright test --project=bdd",
     "pretest": "npm run build",
     "prepack": "npm run build",
     "allure:generate": "allure generate allure-results --clean -o allure-report",

@@ -49,3 +49,46 @@ Feature: A base URL with a path (a gateway)
     Given the service is behind the gateway path "/api/v1"
     When I send a GET request to "/search?next=http://x.test/a"
     Then the response status is 200
+
+  Scenario Outline: joinUrl keeps the base path, uses one slash and keeps the query
+    Then joinUrl of "<base>" and "<path>" is "<expected>"
+
+    Examples:
+      | base               | path           | expected                     |
+      | https://h/api/v1   | /users         | https://h/api/v1/users       |
+      | https://h/api/v1/  | /users         | https://h/api/v1/users       |
+      | https://h/api/v1   | users          | https://h/api/v1/users       |
+      | https://h/api/v1// | //users        | https://h/api/v1/users       |
+      | https://h          | /users?x=1#top | https://h/users?x=1#top      |
+      | https://h/api      | /              | https://h/api/               |
+
+  Scenario: A full URL in place of a path is refused, and nothing - no auth header either - reaches that host
+    Given the service is behind the gateway path "/api/v1"
+    And another service is running
+    And I am authenticated with the bearer token "live-token"
+    When I try to send a GET request directly to the full URL "{{otherUrl}}/headers-echo"
+    Then the request fails with a message matching "Refusing to send to the full URL"
+    When I try to send a GET request directly to the full URL "//evil.test/x"
+    Then the request fails with a message matching "Refusing"
+    When I try to send a POST request directly to the full URL "https://evil.test/x" with JSON:
+      """
+      { "a": 1 }
+      """
+    Then the request fails with a message matching "absoluteUrl: true"
+    And the other service has received 0 requests in total
+    And the client exchange log has 0 entries
+
+  Scenario: A placeholder with no value is an error, not a request for the literal path
+    Given the service is behind the gateway path "/api/v1"
+    And I remember how many requests the gateway service has received
+    When I try to send a GET request to "/users/{id}" with no path parameters
+    Then the request fails with a message matching "Missing path param \"id\""
+    And the gateway service has received no new requests
+
+  Scenario: A missing key among the given path parameters still throws
+    Given the service is behind the gateway path "/api/v1"
+    When I try to send a GET request to "/users/{id}/orders/{orderId}" with path parameters from JSON:
+      """
+      { "id": 1 }
+      """
+    Then the request fails with a message matching "Missing path param \"orderId\""

@@ -5,6 +5,10 @@ import { convertCurl, type ParamRule } from '../curl';
 
 const USAGE = `api-curl-to-playwright - turn curl commands into Playwright API tests that use this framework
 
+The output is a Gherkin feature (.feature) whose scenarios use this package's existing API step
+vocabulary ("I send a GET request to ...", "the response status is ..."), so it runs in the project's
+BDD project next to the hand-written features.
+
 Usage, inside this repo (a package's own bin is not on its own PATH; build first with \`npm run build\`):
   npm run curl-to-tests -- <file.curl | folder | -> [options]
   node dist/cli/curlToTests.js <file.curl | folder | -> [options]
@@ -23,25 +27,24 @@ Usage, inside this repo (a package's own bin is not on its own PATH; build first
     # expect-max-ms: 800
     # schema: schemas/user.json
     # save: userId = id                (use as {{userId}} in the commands after it, inside a flow)
-    # flow: Onboarding                 (this and the commands after it become steps of ONE test; "# flow: end" closes it)
+    # flow: Onboarding                 (this and the commands after it become requests of ONE scenario; "# flow: end" closes it)
     # tag: @smoke
     # skip: not deployed yet
     # secret: inline                   (the credentials are deliberately fake, e.g. a wrong-password test: write them in)
     curl -X POST https://api.example.com/users -H 'Content-Type: application/json' -d '{"name":"Ada"}'
 
 Options:
-  --out <file.ts|folder>   Where to write the spec(s). Default: tests/generated/<name>.spec.ts
-  --stdout                 Print the generated test instead of writing a file.
-  --force                  Overwrite a spec file that already exists. Without it the command stops and writes nothing:
+  --out <file.feature|folder>   Where to write the feature(s). Default: features/<name>.feature
+  --stdout                 Print the generated feature instead of writing a file.
+  --force                  Overwrite a feature file that already exists. Without it the command stops and writes nothing:
                            the file may hold edits (or secrets someone filled in) that a regeneration would lose.
-  --test-import <module>   Module \`test\` and \`expect\` come from. Default: @automation/referenced-automation-api.
-                           Point it at your own base test (a relative path) to add your project's fixtures.
-  --api-import <module>    Module the auth classes come from. Default: @automation/referenced-automation-api.
-  --tag <tag>              Tag added to every test title. Default: @api.
-  --inline                 Write queries, headers, bodies, paths and expected values in the steps. By default the test starts with
-                           CONSTANTS (what every command sends and expects; secrets as getters that read the environment) and
-                           ENDPOINTS (the path of every call), and the steps only refer to them - so a changed input or URL is
-                           one edit at the top.
+  --test-import <module>   Accepted for compatibility with the old spec output; generated features use the project's
+                           existing BDD steps, so this no longer changes the output.
+  --api-import <module>    Accepted for compatibility with the old spec output; generated features use the project's
+                           existing BDD steps, so this no longer changes the output.
+  --tag <tag>              Tag added to every scenario. Default: @api.
+  --inline                 Accepted for compatibility; feature output always writes queries, headers, bodies, paths
+                           and expected values in the scenarios themselves.
   --keep-host              Keep scheme and host in every URL. Default: paths only, the host comes from API_BASE_URL
                            (kept automatically if the commands call more than one host).
   --follow-redirects       Follow redirects on every call. Default: only commands that had curl's -L do.
@@ -53,8 +56,8 @@ Options:
                            cookie - in a header, query, form field, JSON key or XML element - and a token in a URL path is
                            handled without this. Review the output before committing: a secret under another name is
                            written as it is.
-  --flow                   Make all commands one test, each a step.
-  --title <text>           Title of the wrapping describe. Default: the file name.
+  --flow                   Make all commands one scenario, each command a request in it.
+  --title <text>           Title of the generated Feature. Default: the file name.
   --strict                 Exit with an error if anything could not be converted exactly.
   -h, --help
 `;
@@ -149,11 +152,11 @@ function inputFiles(input: string): Array<{ label: string; text: string; base: s
   }));
 }
 
-/** Where a spec for `file` is written. */
+/** Where a feature for `file` is written. */
 function targetFor(opts: Options, file: { base: string }, fileCount: number): string {
-  return opts.out.endsWith('.ts') && fileCount === 1
+  return opts.out.endsWith('.feature') && fileCount === 1
     ? opts.out
-    : path.join(opts.out || path.join('tests', 'generated'), `${file.base}.spec.ts`);
+    : path.join(opts.out || 'features', `${file.base}.feature`);
 }
 
 /** The folder with the Playwright config at or above the folder `target` is written to (where `.env.<ENV>` lives), as a path relative to that folder - or undefined when there is none. */
@@ -208,7 +211,7 @@ function main(): void {
       fs.mkdirSync(path.dirname(path.resolve(target)), { recursive: true });
       fs.writeFileSync(target, result.code);
       process.stderr.write(
-        `wrote ${target}  (${result.tests} test${result.tests === 1 ? '' : 's'})\n`,
+        `wrote ${target}  (${result.tests} scenario${result.tests === 1 ? '' : 's'})\n`,
       );
     }
     for (const problem of result.problems) process.stderr.write(`  problem: ${problem}\n`);

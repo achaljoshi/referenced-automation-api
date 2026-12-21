@@ -156,6 +156,13 @@ export function registerApiSteps({ Given, When, Then }: BddSteps): void {
   );
 
   When(
+    'I send a GET request to {string} without following redirects',
+    async ({ apiClient, vars, apiScenario }: ApiStepFixtures, path: string) => {
+      await send({ apiClient, vars, apiScenario }, 'GET', path, { maxRedirects: 0 });
+    },
+  );
+
+  When(
     'I send a {word} request to {string} with JSON:',
     async (
       { apiClient, vars, apiScenario }: ApiStepFixtures,
