@@ -301,8 +301,8 @@ interface BuiltRequest {
 }
 
 /**
- * One curl command as BDD steps, using only the step vocabulary of src/bdd/steps.ts (plus, for a GET that must not
- * follow redirects, the repo's own "without following redirects" step). Anything that vocabulary cannot express
+ * One curl command as BDD steps, using only the step vocabulary of src/bdd/steps.ts (which includes, for a GET
+ * that must not follow redirects, the "without following redirects" step). Anything that vocabulary cannot express
  * (a body read from a file, a per-request timeout, a multipart text field next to a file, an expected JSON null)
  * is reported in the warnings instead of being silently dropped.
  */
@@ -542,7 +542,7 @@ function buildRequest(ctx: Context, parsed: ParsedCurl, keepHost: boolean): Buil
       `When I send a ${method} request to ${quoted(fullTarget)} with the raw body ${quoted(body.text)}`,
     );
   } else if (noFollow && method === 'GET') {
-    // the repo's own step (features/steps/protocols.ts) for a GET that must not follow redirects
+    // the shipped step (src/bdd/steps.ts, registerApiSteps) for a GET that must not follow redirects
     send.push(`When I send a GET request to ${quoted(fullTarget)} without following redirects`);
   } else {
     send.push(`When I send a ${method} request to ${quoted(fullTarget)}`);
