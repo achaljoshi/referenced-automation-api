@@ -5,6 +5,7 @@ import {
   type APIRequestContext,
   type APIResponse,
 } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { createBdd } from 'playwright-bdd';
 import { test } from './fixtures';
 import { MockServer } from '../../src/mock/mockServer';
@@ -284,10 +285,9 @@ When(
 );
 
 When('the hanging request has reached the standalone mock server', async () => {
-  const deadline = Date.now() + 5000;
-  while (!state.arrived && Date.now() < deadline)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  if (!state.arrived) throw new Error('The hanging request never reached the standalone mock server');
+  await expect
+    .poll(() => Boolean(state.arrived), { message: 'the hanging request reaches the standalone mock server', timeout: 5000, intervals: [10] })
+    .toBe(true);
 });
 
 When('I stop the standalone mock server and measure how long it takes', async () => {

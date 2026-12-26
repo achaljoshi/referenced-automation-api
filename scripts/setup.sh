@@ -39,17 +39,21 @@ node scripts/check-tls.js || exit 1
 
 SHARED_PACKAGES_DIR="../shared-packages"
 
-# Builds <repo_name> into $SHARED_PACKAGES_DIR if no tarball of its current version is there yet. Needs <repo_name> checked out as a
+# Builds <repo_name> into $SHARED_PACKAGES_DIR unless a tarball built from its current source is there. Needs <repo_name> checked out as a
 # sibling of this repo; its own create-package.sh --local builds the packages IT depends on first.
 ensure_package() {
   local repo_name="$1"
   local wanted
   wanted="$(latest_tarball "$repo_name")"
-  if [ -n "$wanted" ] && [ -f "$wanted" ]; then
-    echo "== ${repo_name}: already packaged ($(basename "$wanted")) =="
-    return
-  fi
   local repo_dir="../${repo_name}"
+  if [ -n "$wanted" ] && [ -f "$wanted" ]; then
+    # Without the sibling checkout there is nothing to compare with or to build from.
+    if [ ! -f "$repo_dir/package.json" ] || node scripts/package-source.js check "$repo_dir" "$wanted"; then
+      echo "== ${repo_name}: already packaged ($(basename "$wanted")) =="
+      return
+    fi
+    echo "== ${repo_name}: $(basename "$wanted") was not built from the source in ${repo_dir}: building it again =="
+  fi
   if [ ! -d "$repo_dir" ]; then
     echo "ERROR: ${repo_name} is not packaged and not checked out at ${repo_dir}." >&2
     echo "Clone it as a sibling of this repo first (from your internal Git server - the network here does not reach public GitHub):" >&2

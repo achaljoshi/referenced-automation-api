@@ -8,23 +8,18 @@
     },
     {
       "rule": "sleep-promise",
-      "path": "tests/apiAdvanced.spec.ts",
-      "reason": "simulates 5 ms of async work to prove the concurrency limit; nothing waits for an application"
-    },
-    {
-      "rule": "sleep-promise",
-      "path": "tests/mock/mockServer.spec.ts",
-      "reason": "an async handler that deliberately takes a moment before failing"
-    },
-    {
-      "rule": "sleep-promise",
       "path": "features/steps/auth.ts",
       "reason": "real time must pass for a 1 s access token to expire; elapsed time is the thing under test"
     },
     {
-      "rule": "test-skipped",
-      "path": "tests/generated/examples.spec.ts",
-      "reason": "generated example showing how the curl converter marks a not-yet-deployed endpoint"
+      "rule": "sleep-promise",
+      "path": "features/steps/advanced.ts",
+      "reason": "simulates 5 ms of async work to prove the concurrency limit; nothing waits for an application"
+    },
+    {
+      "rule": "sleep-promise",
+      "path": "features/steps/mock-server.ts",
+      "reason": "an async handler that deliberately takes a moment before failing"
     }
   ]
 }

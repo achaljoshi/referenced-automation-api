@@ -167,7 +167,7 @@ await page.goto('/profile');
 // the page's own fetch('/api/profile') resolves with the mocked body above
 ```
 
-`url` takes the same glob/regex `page.route()` does; `method` (optional) scopes the mock to one HTTP method - a different method on the same URL falls through to the real network untouched (`route.fallback()`), rather than being silently swallowed. `mockApiRoutes(page, [...])` registers several at once; `unmockApiRoute(page, url)` removes one. See `referenced-automation-ui-api`'s `tests/mockedProfile.spec.ts` for a full working example - the same page rendered once against its real `/api/profile` endpoint and once with `mockApiRoute` overriding it.
+`url` takes the same glob/regex `page.route()` does; `method` (optional) scopes the mock to one HTTP method - a different method on the same URL falls through to the real network untouched (`route.fallback()`), rather than being silently swallowed. `mockApiRoutes(page, [...])` registers several at once; `unmockApiRoute(page, url)` removes one. See `referenced-automation-ui-api`'s `features/mocked-profile.feature` for a full working example - the same page rendered once against its real `/api/profile` endpoint and once with `mockApiRoute` overriding it.
 
 ### 3. `recordApiTraffic` / `playApiRecording` - record real traffic once, replay it forever
 

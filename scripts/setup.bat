@@ -76,11 +76,21 @@ exit /b 0
 set "REPO_NAME=%~1"
 set "FOUND="
 call :latest_tarball %REPO_NAME% FOUND
-if defined FOUND if exist "!FOUND!" (
-  echo == %REPO_NAME%: already packaged ==
-  exit /b 0
-)
 set "REPO_DIR=..\%REPO_NAME%"
+if not defined FOUND goto :build_package
+if not exist "!FOUND!" goto :build_package
+REM Without the sibling checkout there is nothing to compare with or to build from.
+if not exist "%REPO_DIR%\package.json" goto :package_ready
+node scripts\package-source.js check "%REPO_DIR%" "!FOUND!"
+if not errorlevel 1 goto :package_ready
+echo == %REPO_NAME%: the packaged file was not built from the source in %REPO_DIR%: building it again ==
+goto :build_package
+
+:package_ready
+echo == %REPO_NAME%: already packaged ==
+exit /b 0
+
+:build_package
 if not exist "%REPO_DIR%" (
   echo ERROR: %REPO_NAME% is not packaged and not checked out at %REPO_DIR%. 1>&2
   echo Clone it as a sibling of this repo first: 1>&2

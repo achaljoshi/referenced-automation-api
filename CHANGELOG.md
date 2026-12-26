@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed (audit 2026-12-26)
+- **Dependencies with known vulnerabilities**: `cross-spawn` (critical), `domutils` (through `mailparser`), `unzipper`, `body-parser` and `multer` are at fixed versions; `npm run security` no longer blocks on them.
+- `engines` says Node 20 or newer: Playwright 1.64 and playwright-bdd already need it, so Node 18 never worked.
+- **`setup --local` reused outdated packages**: a package in `../shared-packages` was taken when its version matched, although the code had changed. It is now rebuilt unless it was built from the source the sibling checkout has (`scripts/package-source.js`).
+- `npm run security` failed on made-up test values: the exceptions in `.secretscan-allow.json` still named the spec files that moved to `features/`.
+
 ### Added
 - **Configuration reference**: `.env.example` documents EVERY environment variable this repo reads or that the shared `createPlaywrightConfig` / `loadEnv` / logger code reads for it (what it is for, whether a `.env` file or only the real environment is read, valid values, default, required, secret, an example), with bash, PowerShell and cmd.exe forms for the real-environment ones; `.env.local.example` is the template for the secret file `.env.<ENV>.local`; the README has a "Configuration reference" table of the same keys. `tests/envDocs.spec.ts` fails when the code, `.env.example`, the table or `.env.local.example` drift apart (with negative controls).
 - **Windows first run**: README section for PowerShell (install, `--local`, build, run one file / title / project, the common first errors and their fixes) and the npm script `curl-to-tests` (`node dist/cli/curlToTests.js`, the same as `convert:curl`). `tests/windowsDocs.spec.ts` checks that every `bin` has an npm script, that no document shows `npx api-curl-to-playwright` without saying it is for a project that depends on this package, that bash-only examples have a PowerShell form, and runs `npm run curl-to-tests -- --help` for real.
