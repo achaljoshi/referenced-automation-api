@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed (feature relocation — Phase 3, 2026-12-31)
+- **Docs only**: `CONTRIBUTING.md` now states the corrected family architecture (2026-12-29): this repo is one of the three consumer repos (`api`, `ui`, `ui-api`) that hold BDD features; `utils`, `sap` and `sas` are utility repos (functions + plain unit tests), and SAP/SAS behaviour scenarios live in `ui-api` only. No code or tests changed; the utils framework audit's `bdd-plain-spec` rule was rescoped to the consumer repos in the same phase.
+
 ### Fixed (audit 2026-12-26)
 - **Dependencies with known vulnerabilities**: `cross-spawn` (critical), `domutils` (through `mailparser`), `unzipper`, `body-parser` and `multer` are at fixed versions; `npm run security` no longer blocks on them.
 - `engines` says Node 20 or newer: Playwright 1.64 and playwright-bdd already need it, so Node 18 never worked.
